@@ -1,0 +1,8 @@
+# Unwritten Days の写真ライブラリ（彼女の写真・非公開の思い出）。
+# 誤コミット防止のため常に ignore。保存は `ud.py save` だけが行い、
+# リポジトリが非公開(private)と確認できたときだけ強制追加して main に push する。
+library/
+# main ブランチ以外で作業するときのデータ用 worktree
+.ud-data/
+*.json.tmp
+__pycache__/

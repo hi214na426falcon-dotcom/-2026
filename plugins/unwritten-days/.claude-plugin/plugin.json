@@ -1,0 +1,7 @@
+{
+  "name": "unwritten-days",
+  "version": "0.1.0",
+  "description": "Unwritten Days: 写真を送るだけで分析・キャプション制作・許可確認・Instagram投稿/予約まで行うプラグイン",
+  "author": { "name": "Unwritten Days" },
+  "keywords": ["instagram", "photo", "caption", "story"]
+}

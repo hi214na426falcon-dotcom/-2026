@@ -1,0 +1,14 @@
+{
+  "name": "unwritten-days",
+  "owner": {
+    "name": "Unwritten Days"
+  },
+  "description": "Unwritten Days 用の Claude Code プラグイン",
+  "plugins": [
+    {
+      "name": "unwritten-days",
+      "source": "./plugins/unwritten-days",
+      "description": "写真を送るだけで分析・キャプション制作・許可確認・Instagram投稿/予約まで行うプラグイン"
+    }
+  ]
+}
