@@ -23,15 +23,31 @@ Instagram「Unwritten Days」用の Claude Code プラグイン。写真を気�
 ## 初期設定（1回だけ）
 
 ### 1. このリポジトリを非公開にする（必須）
-GitHub → Settings → General → 一番下の Danger Zone → **Change repository visibility → Private**。
-公開のままだとライブラリは保存されません（`ud.py save` が拒否します）。
+GitHub アプリでは変更できません。**ブラウザ**（Safari / Chrome）で操作します。
+1. ブラウザで GitHub にログインし、`https://github.com/hi214na426falcon-dotcom/-2026/settings` を開く。
+2. スマホで画面が崩れる・項目が見つからない場合は、PC版表示に切り替える（Safari：アドレスバーの「ぁあ」→「デスクトップ用Webサイトを表示」／Chrome：「︙」→「PC版サイト」）。
+3. ページの一番下「Danger Zone」→「Change repository visibility」の **Change visibility** →「Change to private」。
+4. 確認画面で「I want to make this repository private」→「I have read and understand these effects」→「Make this repository private」と進む。リポジトリ名の入力や、パスワード・2段階認証を求められたら従う。
 
-### 2. Instagram API の準備
-1. Instagram アカウントをプロアカウント（クリエイター or ビジネス）にする。
-2. [Meta for Developers](https://developers.facebook.com/) でアプリを作り、**Instagram API（Instagramログイン）** を追加する。
-3. 自分の Instagram アカウントをアプリに追加（テスターの場合は Instagram 側で招待を承認）し、権限 `instagram_business_basic` と `instagram_business_content_publish` でアクセストークンを生成する（長期トークン・60日有効）。
-   - 画面の名前は Meta 側の変更で変わることがあります。
-   - Facebook ページ経由（`graph.facebook.com`）を使う場合は `library/config.json` の `ig_graph_host` を `graph.facebook.com` にして、Variables に `IG_USER_ID` を登録します。
+公開のままだとライブラリは保存されません（`ud.py save` が拒否します）。このリポジトリにある他のブランチ（別プロジェクト）も一緒に非公開になり、スターはリセットされます。
+
+### 2. Instagram のアクセストークンを取る
+新しく作る Meta アプリでは「Unified Login」という方式になります（Meta 公式の移行ガイドより）。
+1. **プロアカウントにする**：Instagram アプリ → 設定 →「アカウントの種類とツール」→ プロアカウントに切り替える（クリエイターでOK）。アカウントは公開にしておく。
+2. **ビジネスポートフォリオを作る**：`https://business.facebook.com/` に Facebook アカウントでログインし、ビジネスポートフォリオを作成（名前・自分の名前・メールだけで可）。
+3. **アプリを作る**：`https://developers.facebook.com/apps/creation/` で「アプリを作成」。
+   - ユースケースは「**Instagramでメッセージとコンテンツを管理**」（Manage messaging & content on Instagram）を選ぶ。
+   - ビジネスの選択では、手順2のポートフォリオを選ぶ（後からでも「アプリの設定 → ベーシック」で接続できる）。
+4. **Unified Login を設定する**：アプリのダッシュボード →「ユースケース」→「Instagramでメッセージとコンテンツを管理」→「カスタマイズ」→「**API setup with Unified login**」タブ。
+   - 「Create new configuration」→「Use this configuration」。トークンの有効期限を選べるなら**無期限**を選ぶ（期限切れの心配がなくなる）。
+   - Redirect URL に `https://github.com/` などの https のURLを入れて「Save」。ログインURLは使わないので、何でもかまいません。
+5. **トークンを生成する**：同じタブの「Generate access tokens」→「Add account」で自分の Instagram を **Instagram Tester** として招待。
+   - ブラウザで instagram.com を開き、設定 →「ウェブサイトのアクセス許可」→「アプリとウェブサイト」→「テスターへの招待」で承認する。
+   - ダッシュボードに戻り「**Generate token**」→ ログイン →表示されたトークン（`EAA…` で始まる）をコピー。**一度しか表示されません。**
+
+- 既に古い方式（「API setup with Instagram login」）が使えるアプリなら、そちらのトークン（`IG…` で始まる・60日有効、月2回自動延長）でも動きます。
+- どちらのトークンかは自動で判別します。Instagram アカウントIDも自動で調べるので、ほかの設定は要りません。
+- Meta の画面名は変わることがあります。見つからないときはスクリーンショットを送ってください。
 
 ### 3. 画像の一時置き場（設定不要）
 Instagram API は公開URLの画像しか受け取れません。投稿の数十秒だけ、Actions のマシンから Cloudflare の一時トンネル（アカウント不要）で、推測できないURLに画像を出します。Instagram が取得したら閉じます（Actions → Run workflow → `selftest` で確認済み）。
@@ -39,10 +55,10 @@ Instagram API は公開URLの画像しか受け取れません。投稿の数十
 - 自分のストレージを使う場合は、`config.json` の `upload_command` にコマンドを書きます。`{file}` を受け取り、最終行に `https://` のURLを出すものです。
 
 ### 4. GitHub に Secrets を登録
-Settings → Secrets and variables → Actions → New repository secret
+ブラウザ（スマホは手順1と同じくPC版表示）で `https://github.com/hi214na426falcon-dotcom/-2026/settings/secrets/actions/new` を開き、Name と Secret を入れて「Add secret」。
 | 名前 | 内容 |
 |---|---|
-| `IG_ACCESS_TOKEN` | 手順2のトークン |
+| `IG_ACCESS_TOKEN` | 手順2のトークン（`EAA…` または `IG…`） |
 | `IMGBB_API_KEY`（任意） | imgbb のキー（手順3） |
 | `UD_SECRETS_PAT`（任意） | このリポジトリの Secrets 書き込み権限だけを持つ fine-grained PAT。トークン延長で新しいトークンが発行されたときに自動で差し替えます |
 

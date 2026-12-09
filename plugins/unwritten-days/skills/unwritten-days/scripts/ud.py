@@ -59,8 +59,8 @@ DEFAULT_CONFIG = {
     "fit_mode": "auto",
     "pad_color": "#ffffff",
     "max_width": 1440,
-    "ig_graph_host": "graph.instagram.com",
-    "ig_api_version": "v24.0",
+    "ig_graph_host": "auto",
+    "ig_api_version": "v27.0",
     "ig_user_id": "",
     "cadence_days": 3,
     "post_time": "20:00",
@@ -390,15 +390,47 @@ def publish_blockers(db: DB, post: dict) -> list[str]:
 
 # ---------------------------------------------------------------- instagram
 
+def graph_host(cfg: dict) -> str:
+    """auto: Unified Login system-user tokens (EAA…) → graph.facebook.com,
+    Instagram Login user tokens (IG…) → graph.instagram.com."""
+    host = cfg.get("ig_graph_host") or "auto"
+    if host == "auto":
+        host = "graph.facebook.com" if os.environ.get("IG_ACCESS_TOKEN", "").startswith("EAA") \
+            else "graph.instagram.com"
+    return host
+
+
 class IG:
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        host = cfg.get("ig_graph_host") or "graph.instagram.com"
-        self.base = f"https://{host}/{cfg.get('ig_api_version') or 'v24.0'}"
-        self.user = os.environ.get("IG_USER_ID") or cfg.get("ig_user_id") or "me"
+        self.host = graph_host(cfg)
+        self.base = f"https://{self.host}/{cfg.get('ig_api_version') or 'v27.0'}"
+        self._user = os.environ.get("IG_USER_ID") or cfg.get("ig_user_id") or None
         # The token travels only in the Authorization header. In a Claude cloud
         # session saved as a network secret, the proxy injects the real value.
         self.token = os.environ.get("IG_ACCESS_TOKEN") or "injected-by-proxy"
+
+    @property
+    def user(self) -> str:
+        """Instagram account ID for /{id}/media. On graph.facebook.com `/me` is the
+        system user, so the account comes from /me/assigned_instagram_accounts."""
+        if self._user:
+            return self._user
+        if self.host != "graph.facebook.com":
+            self._user = "me"
+            return self._user
+        accts = self.call("GET", "me/assigned_instagram_accounts", {"fields": "id,username"}).get("data", [])
+        if not accts:
+            raise RuntimeError("このトークンに Instagram アカウントが紐付いていません（Unified Login のテスター承認とトークン生成をやり直す）")
+        if len(accts) > 1:
+            names = ", ".join(f"{a.get('username')}={a['id']}" for a in accts)
+            raise RuntimeError(f"Instagram アカウントが複数あります。Variables に IG_USER_ID を設定してください: {names}")
+        self._user = accts[0]["id"]
+        return self._user
+
+    def whoami(self) -> dict:
+        info = self.call("GET", self.user, {"fields": "id,username"})
+        return {"host": self.host, "ig_user_id": info.get("id"), "username": info.get("username")}
 
     def call(self, method: str, path: str, params: dict | None = None, body: dict | None = None) -> dict:
         url = path if path.startswith("http") else f"{self.base}/{path.lstrip('/')}"
@@ -642,8 +674,8 @@ def cmd_selftest(a, h, cfg):
     except Exception as e:
         results["tunnel"] = f"NG: {str(e)[:150]}"
     try:
-        IG(cfg).call("GET", "me", {"fields": "user_id,username"})
-        results["instagram"] = "ok"
+        w = IG(cfg).whoami()
+        results["instagram"] = f"ok (@{w['username']} via {w['host']})"
     except Exception as e:
         results["instagram"] = f"NG: {str(e)[:200]}"
     out({"ok": any(v == "ok" for k, v in results.items() if k != "instagram"), "results": results})
@@ -1198,8 +1230,8 @@ def cmd_refresh_token(a, h, cfg):
     tok = os.environ.get("IG_ACCESS_TOKEN")
     if not tok:
         die("IG_ACCESS_TOKEN がありません")
-    if (cfg.get("ig_graph_host") or "graph.instagram.com") != "graph.instagram.com":
-        out({"ok": True, "skipped": "graph.instagram.com 以外のトークンは対象外"})
+    if graph_host(cfg) != "graph.instagram.com":
+        out({"ok": True, "skipped": "Unified Login（graph.facebook.com）のトークンは対象外。期限は設定次第（無期限なら更新不要）"})
         return
     url = ("https://graph.instagram.com/refresh_access_token?"
            + urllib.parse.urlencode({"grant_type": "ig_refresh_token", "access_token": tok}))
@@ -1235,9 +1267,8 @@ def cmd_doctor(a, h, cfg):
         checks["pillow"] = "MISSING → pip install pillow"
     checks["IG_ACCESS_TOKEN"] = "env" if os.environ.get("IG_ACCESS_TOKEN") else \
         "未設定（クラウドではネットワークシークレットとして proxy が注入する想定）"
-    checks["ig_user"] = os.environ.get("IG_USER_ID") or cfg.get("ig_user_id") or "me"
-    if cfg.get("ig_graph_host") == "graph.facebook.com" and checks["ig_user"] == "me":
-        checks["ig_user"] += " ← graph.facebook.com では IG_USER_ID が必須"
+    checks["ig_host"] = graph_host(cfg)
+    checks["ig_user"] = os.environ.get("IG_USER_ID") or cfg.get("ig_user_id") or "自動検出"
     checks["uploader"] = "upload_command" if cfg.get("upload_command") else cfg.get("image_host")
     checks["IMGBB_API_KEY"] = "set" if os.environ.get("IMGBB_API_KEY") else "なし（Cloudflare 一時トンネルを使う）"
     root = git_root(h if h.exists() else h.parent)
@@ -1249,7 +1280,7 @@ def cmd_doctor(a, h, cfg):
         checks["save_allowed"] = checks["repo_visibility"] == "private" or os.environ.get("UD_ASSUME_PRIVATE") == "1"
     if a.ping:
         try:
-            checks["instagram"] = IG(cfg).call("GET", "me", {"fields": "user_id,username,account_type"})
+            checks["instagram"] = IG(cfg).whoami()
         except Exception as e:
             checks["instagram"] = f"ERROR: {e}"
     out(checks)
