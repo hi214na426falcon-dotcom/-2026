@@ -19,10 +19,16 @@ import hashlib
 import json
 import os
 import re
+import platform
+import queue as queue_mod
+import secrets
 import shlex
+import socket
 import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -496,28 +502,94 @@ def up_imgbb(path: Path, cfg: dict) -> str:
     return res["data"].get("url") or res["data"]["image"]["url"]
 
 
-def up_tmpfiles(path: Path, cfg: dict) -> str:  # anonymous, deleted after 60 min
-    body, ct = multipart({}, {"file": path})
-    res = json.loads(http_post("https://tmpfiles.org/api/v1/upload", body, ct))
-    url = res["data"]["url"]
-    return re.sub(r"^https?://tmpfiles\.org/", "https://tmpfiles.org/dl/", url)
+UPLOADERS = {"imgbb": up_imgbb}
 
 
-def up_uguu(path: Path, cfg: dict) -> str:  # anonymous, deleted after 3 h
-    body, ct = multipart({}, {"files[]": path})
-    res = json.loads(http_post("https://uguu.se/upload", body, ct))
-    return res["files"][0]["url"]
+def cloudflared_bin() -> str:
+    found = os.environ.get("UD_CLOUDFLARED") or shutil.which("cloudflared")
+    if found:
+        return found
+    arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(platform.machine().lower())
+    if sys.platform != "linux" or not arch:
+        raise RuntimeError("cloudflared が見つかりません（https://github.com/cloudflare/cloudflared を入れてください）")
+    dst = Path.home() / ".cache" / "unwritten-days" / f"cloudflared-{arch}"
+    if not dst.exists():
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        url = f"https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-{arch}"
+        with urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": UA}), timeout=120) as r:
+            dst.write_bytes(r.read())
+        dst.chmod(0o755)
+    return str(dst)
 
 
-def up_0x0(path: Path, cfg: dict) -> str:  # anonymous, expires after 1 h
-    body, ct = multipart({"expires": "1"}, {"file": path})
-    url = http_post("https://0x0.st", body, ct).decode().strip()
-    if not url.startswith("https://"):
-        raise RuntimeError(url[:200])
-    return url
+class Tunnel:
+    """Serve images at an unguessable https URL (Cloudflare quick tunnel, no account) only while publishing."""
+
+    def __init__(self, files: list[Path]):
+        self.files, self.procs, self.dir = files, [], None
+
+    def __enter__(self) -> list[str]:
+        self.dir = Path(tempfile.mkdtemp(prefix="ud-tunnel-"))
+        (self.dir / "index.html").write_text("")  # no directory listing
+        token = secrets.token_urlsafe(24)
+        (self.dir / token).mkdir()
+        (self.dir / token / "index.html").write_text("")
+        names = []
+        for i, f in enumerate(self.files):
+            name = f"{i}-{secrets.token_hex(4)}.jpg"
+            shutil.copy(f, self.dir / token / name)
+            names.append(f"{token}/{name}")
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        self.procs.append(subprocess.Popen(
+            [sys.executable, "-m", "http.server", str(port), "--bind", "127.0.0.1", "--directory", str(self.dir)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+        cf = subprocess.Popen([cloudflared_bin(), "tunnel", "--no-autoupdate", "--url", f"http://127.0.0.1:{port}"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        self.procs.append(cf)
+        lines: queue_mod.Queue = queue_mod.Queue()
+        threading.Thread(target=lambda: [lines.put(ln) for ln in cf.stderr], daemon=True).start()
+        base, deadline = None, time.time() + 60
+        while not base and time.time() < deadline:
+            try:
+                m = re.search(r"https://[a-z0-9-]+\.trycloudflare\.com", lines.get(timeout=1))
+                base = m.group(0) if m else None
+            except queue_mod.Empty:
+                if cf.poll() is not None:
+                    break
+        if not base:
+            self.__exit__()
+            raise RuntimeError("Cloudflare トンネルを開けませんでした")
+        urls = [f"{base}/{n}" for n in names]
+        err, deadline = None, time.time() + 90
+        while time.time() < deadline:  # wait for DNS / edge to come up
+            try:
+                verify_image_url(urls[0])
+                return urls
+            except Exception as e:
+                err = e
+                time.sleep(3)
+        self.__exit__()
+        raise RuntimeError(f"トンネル経由で画像を取得できません: {err}")
+
+    def __exit__(self, *exc) -> None:
+        for pr in self.procs:
+            if pr.poll() is None:
+                pr.terminate()
+                try:
+                    pr.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    pr.kill()
+        self.procs = []
+        if self.dir:
+            shutil.rmtree(self.dir, ignore_errors=True)
 
 
-UPLOADERS = {"imgbb": up_imgbb, "tmpfiles": up_tmpfiles, "uguu": up_uguu, "0x0": up_0x0}
+def use_tunnel(cfg: dict) -> bool:
+    host = cfg.get("image_host", "auto")
+    return host == "tunnel" or (host == "auto" and not (cfg.get("upload_command") or "").strip()
+                                and not os.environ.get("IMGBB_API_KEY"))
 
 
 def upload_image(path: Path, cfg: dict) -> str:
@@ -533,7 +605,7 @@ def upload_image(path: Path, cfg: dict) -> str:
         return lines[-1]
     host = cfg.get("image_host", "auto")
     if host == "auto":
-        order = (["imgbb"] if os.environ.get("IMGBB_API_KEY") else []) + ["tmpfiles", "uguu", "0x0"]
+        order = ["imgbb"]
     elif host in UPLOADERS:
         order = [host]
     else:
@@ -562,6 +634,13 @@ def cmd_selftest(a, h, cfg):
             results[name] = "ok"
         except Exception as e:
             results[name] = f"NG: {str(e)[:150]}"
+    try:
+        t0 = time.time()
+        with Tunnel([probe]) as urls:
+            verify_image_url(urls[0])
+        results["tunnel"] = f"ok ({time.time() - t0:.0f}s)"
+    except Exception as e:
+        results["tunnel"] = f"NG: {str(e)[:150]}"
     try:
         IG(cfg).call("GET", "me", {"fields": "user_id,username"})
         results["instagram"] = "ok"
@@ -891,8 +970,13 @@ def do_publish(db: DB, h: Path, cfg: dict, po: dict, image_urls: list[str] | Non
     files = [h / db.photo(pid)["public_file"] for pid in po["photo_ids"]]
     if dry:
         return {"dry_run": True, "page": page, "caption": caption, "files": [str(f) for f in files]}
-    urls = image_urls or [upload_image(f, cfg) for f in files]
-    info = IG(cfg).publish(urls, caption)
+    if image_urls:
+        info = IG(cfg).publish(image_urls, caption)
+    elif use_tunnel(cfg):
+        with Tunnel(files) as urls:
+            info = IG(cfg).publish(urls, caption)
+    else:
+        info = IG(cfg).publish([upload_image(f, cfg) for f in files], caption)
     ev = {"type": "published", "post_id": po["id"], "page": page, "caption": caption,
           "ig_media_id": info.get("id"), "permalink": info.get("permalink"),
           "published_at": info.get("timestamp") or now(cfg).isoformat()}
@@ -1155,7 +1239,7 @@ def cmd_doctor(a, h, cfg):
     if cfg.get("ig_graph_host") == "graph.facebook.com" and checks["ig_user"] == "me":
         checks["ig_user"] += " ← graph.facebook.com では IG_USER_ID が必須"
     checks["uploader"] = "upload_command" if cfg.get("upload_command") else cfg.get("image_host")
-    checks["IMGBB_API_KEY"] = "set" if os.environ.get("IMGBB_API_KEY") else "なし（キー不要の一時置き場を使う）"
+    checks["IMGBB_API_KEY"] = "set" if os.environ.get("IMGBB_API_KEY") else "なし（Cloudflare 一時トンネルを使う）"
     root = git_root(h if h.exists() else h.parent)
     if root:
         r = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", str(h / "db.json")])
