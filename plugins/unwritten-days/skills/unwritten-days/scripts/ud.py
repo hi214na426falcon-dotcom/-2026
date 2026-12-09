@@ -47,7 +47,7 @@ DEFAULT_CONFIG = {
     "music_in_caption": True,
     "hashtags": ["#unwrittendays"],
     "category_targets": {"past": 40, "okinawa": 30, "future": 20, "daily": 10},
-    "image_host": "imgbb",
+    "image_host": "auto",
     "imgbb_expiration_seconds": 3600,
     "upload_command": "",
     "fit_mode": "auto",
@@ -449,6 +449,77 @@ class IG:
         return info
 
 
+UA = "unwritten-days/1.0 (+https://github.com)"
+
+
+def multipart(fields: dict, files: dict) -> tuple[bytes, str]:
+    boundary = "----ud" + hashlib.sha1(os.urandom(16)).hexdigest()
+    out_ = bytearray()
+    for k, v in fields.items():
+        out_ += f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+    for k, path in files.items():
+        out_ += (f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"; filename="{path.name}"\r\n'
+                 f"Content-Type: image/jpeg\r\n\r\n").encode() + path.read_bytes() + b"\r\n"
+    out_ += f"--{boundary}--\r\n".encode()
+    return bytes(out_), f"multipart/form-data; boundary={boundary}"
+
+
+def http_post(url: str, data: bytes, ctype: str, timeout: int = 120) -> bytes:
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": ctype, "User-Agent": UA})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def verify_image_url(url: str) -> None:
+    """Instagram fetches the URL itself: it must serve the image directly."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Range": "bytes=0-1023"})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        ctype = r.headers.get("Content-Type", "")
+        head = r.read(4)
+    if not (ctype.startswith("image/") or head[:3] == b"\xff\xd8\xff"):
+        raise RuntimeError(f"画像として取得できません（{ctype}）")
+
+
+def up_imgbb(path: Path, cfg: dict) -> str:
+    key = os.environ.get("IMGBB_API_KEY")
+    if not key:
+        raise RuntimeError("IMGBB_API_KEY なし")
+    q = {"key": key}
+    exp = int(cfg.get("imgbb_expiration_seconds") or 0)
+    if exp:
+        q["expiration"] = max(60, min(exp, 15552000))
+    data = urllib.parse.urlencode({"image": base64.b64encode(path.read_bytes()).decode()}).encode()
+    res = json.loads(http_post("https://api.imgbb.com/1/upload?" + urllib.parse.urlencode(q), data,
+                               "application/x-www-form-urlencoded"))
+    if not res.get("success"):
+        raise RuntimeError(f"失敗: {str(res)[:200]}")
+    return res["data"].get("url") or res["data"]["image"]["url"]
+
+
+def up_tmpfiles(path: Path, cfg: dict) -> str:  # anonymous, deleted after 60 min
+    body, ct = multipart({}, {"file": path})
+    res = json.loads(http_post("https://tmpfiles.org/api/v1/upload", body, ct))
+    url = res["data"]["url"]
+    return re.sub(r"^https?://tmpfiles\.org/", "https://tmpfiles.org/dl/", url)
+
+
+def up_uguu(path: Path, cfg: dict) -> str:  # anonymous, deleted after 3 h
+    body, ct = multipart({}, {"files[]": path})
+    res = json.loads(http_post("https://uguu.se/upload", body, ct))
+    return res["files"][0]["url"]
+
+
+def up_0x0(path: Path, cfg: dict) -> str:  # anonymous, expires after 1 h
+    body, ct = multipart({"expires": "1"}, {"file": path})
+    url = http_post("https://0x0.st", body, ct).decode().strip()
+    if not url.startswith("https://"):
+        raise RuntimeError(url[:200])
+    return url
+
+
+UPLOADERS = {"imgbb": up_imgbb, "tmpfiles": up_tmpfiles, "uguu": up_uguu, "0x0": up_0x0}
+
+
 def upload_image(path: Path, cfg: dict) -> str:
     cmd = (cfg.get("upload_command") or "").strip()
     if cmd:
@@ -460,23 +531,43 @@ def upload_image(path: Path, cfg: dict) -> str:
         if not lines or not lines[-1].startswith("https://"):
             raise RuntimeError("upload_command の最終行に https:// のURLがありません")
         return lines[-1]
-    host = cfg.get("image_host", "imgbb")
-    if host == "imgbb":
-        key = os.environ.get("IMGBB_API_KEY")
-        if not key:
-            raise RuntimeError("IMGBB_API_KEY が未設定です（または config の upload_command / --image-url を使う）")
-        q = {"key": key}
-        exp = int(cfg.get("imgbb_expiration_seconds") or 0)
-        if exp:
-            q["expiration"] = max(60, min(exp, 15552000))
-        data = urllib.parse.urlencode({"image": base64.b64encode(path.read_bytes()).decode()}).encode()
-        req = urllib.request.Request("https://api.imgbb.com/1/upload?" + urllib.parse.urlencode(q), data=data)
-        with urllib.request.urlopen(req, timeout=120) as r:
-            res = json.loads(r.read())
-        if not res.get("success"):
-            raise RuntimeError(f"imgbb アップロード失敗: {res}")
-        return res["data"].get("url") or res["data"]["image"]["url"]
-    raise RuntimeError(f"未対応の image_host: {host}（--image-url で公開URLを渡すこともできます）")
+    host = cfg.get("image_host", "auto")
+    if host == "auto":
+        order = (["imgbb"] if os.environ.get("IMGBB_API_KEY") else []) + ["tmpfiles", "uguu", "0x0"]
+    elif host in UPLOADERS:
+        order = [host]
+    else:
+        raise RuntimeError(f"未対応の image_host: {host}（--image-url で公開URLを渡すこともできます）")
+    errors = []
+    for name in order:
+        try:
+            url = UPLOADERS[name](path, cfg)
+            verify_image_url(url)
+            return url
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+    raise RuntimeError("画像の一時アップロードに失敗: " + " / ".join(errors))
+
+
+def cmd_selftest(a, h, cfg):
+    """Check which temporary image hosts work from here (uses a synthetic image)."""
+    Image, _ = pil()
+    probe = Path(os.environ.get("RUNNER_TEMP") or "/tmp") / "ud-selftest.jpg"
+    Image.new("RGB", (1080, 1350), (120, 160, 200)).save(probe, "JPEG", quality=80)
+    results = {}
+    for name, fn in UPLOADERS.items():
+        try:
+            url = fn(probe, cfg)
+            verify_image_url(url)
+            results[name] = "ok"
+        except Exception as e:
+            results[name] = f"NG: {str(e)[:150]}"
+    try:
+        IG(cfg).call("GET", "me", {"fields": "user_id,username"})
+        results["instagram"] = "ok"
+    except Exception as e:
+        results["instagram"] = f"NG: {str(e)[:200]}"
+    out({"ok": any(v == "ok" for k, v in results.items() if k != "instagram"), "results": results})
 
 
 # ---------------------------------------------------------------- commands
@@ -1064,8 +1155,7 @@ def cmd_doctor(a, h, cfg):
     if cfg.get("ig_graph_host") == "graph.facebook.com" and checks["ig_user"] == "me":
         checks["ig_user"] += " ← graph.facebook.com では IG_USER_ID が必須"
     checks["uploader"] = "upload_command" if cfg.get("upload_command") else cfg.get("image_host")
-    if checks["uploader"] == "imgbb":
-        checks["IMGBB_API_KEY"] = "set" if os.environ.get("IMGBB_API_KEY") else "MISSING"
+    checks["IMGBB_API_KEY"] = "set" if os.environ.get("IMGBB_API_KEY") else "なし（キー不要の一時置き場を使う）"
     root = git_root(h if h.exists() else h.parent)
     if root:
         r = subprocess.run(["git", "-C", str(root), "check-ignore", "-q", str(h / "db.json")])
@@ -1175,8 +1265,9 @@ def main() -> None:
     p.add_argument("-m", "--message")
     p = sp.add_parser("dispatch", help="GitHub Actions を今すぐ実行")
     p.add_argument("command", nargs="?", default="publish-due",
-                   choices=["publish-due", "sync", "doctor", "refresh-token"])
+                   choices=["publish-due", "sync", "doctor", "refresh-token", "selftest"])
     sp.add_parser("refresh-token", help="Instagramトークンを延長（Actions用）")
+    sp.add_parser("selftest", help="画像の一時置き場とInstagram接続を確認")
 
     p = sp.add_parser("doctor", help="設定チェック")
     p.add_argument("--ping", action="store_true", help="Instagram APIに接続確認")
@@ -1184,7 +1275,8 @@ def main() -> None:
     a = ap.parse_args()
     h = home()
     cfg = load_config(h)
-    if a.cmd not in ("init", "doctor", "pull", "save", "dispatch", "refresh-token") and not (h / "db.json").exists():
+    if a.cmd not in ("init", "doctor", "pull", "save", "dispatch", "refresh-token", "selftest") \
+            and not (h / "db.json").exists():
         h.mkdir(parents=True, exist_ok=True)
         DB(h).save()
     globals()["cmd_" + a.cmd.replace("-", "_")](a, h, cfg)

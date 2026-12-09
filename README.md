@@ -33,15 +33,15 @@ GitHub → Settings → General → 一番下の Danger Zone → **Change reposi
    - 画面の名前は Meta 側の変更で変わることがあります。
    - Facebook ページ経由（`graph.facebook.com`）を使う場合は `library/config.json` の `ig_graph_host` を `graph.facebook.com` にして、Variables に `IG_USER_ID` を登録します。
 
-### 3. 画像の一時置き場（imgbb）
-Instagram API は公開URLの画像しか受け取れません。[imgbb](https://api.imgbb.com/) で API キーを取得してください。アップロードした画像は1時間後に自動で消えます（`imgbb_expiration_seconds`）。自分のストレージを使う場合は `config.json` の `upload_command` に、`{file}` を受け取って最終行に `https://` のURLを出すコマンドを書きます。
+### 3. 画像の一時置き場（設定不要）
+Instagram API は公開URLの画像しか受け取れないため、投稿の瞬間だけ画像を一時置き場に上げます。既定はキー不要のサービス（tmpfiles.org → uguu.se → 0x0.st の順に試し、1〜3時間で自動削除）です。安定性を上げたい場合は、[imgbb](https://api.imgbb.com/) の API キーを Secrets の `IMGBB_API_KEY` に登録すると、imgbb が優先されます（1時間で自動削除）。自分のストレージを使う場合は `config.json` の `upload_command` に、`{file}` を受け取って最終行に `https://` のURLを出すコマンドを書きます。Actions → Run workflow → `selftest` で、どの置き場が使えるか確認できます。
 
 ### 4. GitHub に Secrets を登録
 Settings → Secrets and variables → Actions → New repository secret
 | 名前 | 内容 |
 |---|---|
 | `IG_ACCESS_TOKEN` | 手順2のトークン |
-| `IMGBB_API_KEY` | 手順3のキー |
+| `IMGBB_API_KEY`（任意） | imgbb のキー（手順3） |
 | `UD_SECRETS_PAT`（任意） | このリポジトリの Secrets 書き込み権限だけを持つ fine-grained PAT。トークン延長で新しいトークンが発行されたときに自動で差し替えます |
 
 トークンは GitHub Secrets にだけ置きます。会話には貼らないでください。
@@ -65,7 +65,7 @@ Settings → Secrets and variables → Actions → New repository secret
 | `plugins/unwritten-days/` | プラグイン本体（スキル・`scripts/ud.py`） |
 | `.claude/skills/unwritten-days` | 上のスキルへのリンク（このリポジトリのセッションで自動読み込み） |
 | `library/`（main のみ） | `db.json`（写真・投稿）、`config.json`、`photos/originals`（元画像）、`photos/public`（GPS除去・比率調整済み）、`events/`（Actions の投稿記録） |
-| `.github/workflows/unwritten-days.yml` | 毎時：予約時刻を過ぎた投稿を1件公開／次の枠が36時間以内に空いていれば Issue。月2回：トークン延長 |
+| `.github/workflows/unwritten-days.yml` | 毎時（日本時間 8〜23時）：予約時刻を過ぎた投稿を1件公開／次の枠が36時間以内に空いていれば Issue。月2回：トークン延長 |
 
 - **写真ごとの記録**：写真ID・出所（HER/MY/OUR）・撮影日・受信日・説明・本人の言葉・関連PAGE・使用許可・公開ステータス・エピソード。写真だけで検索できます（`ud.py search`）。
 - **安全装置**：`library/` は常に `.gitignore`。`ud.py save` は、非公開を確認できたときだけ main に保存します。投稿に使うのは EXIF/GPS を除去した公開用画像だけです。HER の写真や人が写った写真は、許可が出るまで承認できません。前回の投稿から48時間以内は、自動で次を出しません（日時を固定した投稿は除く）。

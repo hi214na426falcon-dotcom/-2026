@@ -1,18 +1,18 @@
 name: Unwritten Days
 
 # 予約投稿の自動実行。投稿の中身は Claude との会話で承認済みのものだけ。
-# 必要な Secrets: IG_ACCESS_TOKEN, IMGBB_API_KEY（任意: UD_SECRETS_PAT）
+# 必要な Secrets: IG_ACCESS_TOKEN（任意: IMGBB_API_KEY, UD_SECRETS_PAT）
 # 任意の Variables: IG_USER_ID
 on:
   schedule:
-    - cron: "17 * * * *"      # 毎時: 予約時刻を過ぎた投稿を公開・次の枠の確認
+    - cron: "17 23,0-14 * * *" # 毎時（日本時間 8〜23時）: 予約時刻を過ぎた投稿を公開・次の枠の確認
     - cron: "41 18 1,15 * *"  # 月2回: Instagram トークンの延長
   workflow_dispatch:
     inputs:
       command:
         description: 実行するコマンド
         type: choice
-        options: [publish-due, sync, doctor, refresh-token]
+        options: [publish-due, sync, doctor, selftest, refresh-token]
         default: publish-due
 
 permissions:
@@ -57,16 +57,16 @@ jobs:
           fi
 
       - uses: actions/setup-python@v5
-        if: steps.lib.outputs.ready == 'true'
+        if: steps.lib.outputs.ready == 'true' || inputs.command == 'selftest'
         with:
           python-version: "3.12"
 
       - name: Install
-        if: steps.lib.outputs.ready == 'true'
+        if: steps.lib.outputs.ready == 'true' || inputs.command == 'selftest'
         run: pip install --quiet pillow tzdata
 
       - name: Run
-        if: steps.lib.outputs.ready == 'true'
+        if: steps.lib.outputs.ready == 'true' || inputs.command == 'selftest'
         run: |
           CMD="${{ inputs.command }}"
           if [ -z "$CMD" ]; then

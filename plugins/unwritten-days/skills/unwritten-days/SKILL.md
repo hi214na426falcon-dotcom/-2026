@@ -68,6 +68,7 @@ description: Instagramアカウント「Unwritten Days」の投稿制作から�
 - 「今すぐ」→ `UD approve <POST> --schedule now` → `UD save` → `UD dispatch`（Actionsが投稿）
 - 「許可もらえた」→ `UD update-photo <IMG> --permission granted`／「ダメ」→ `--permission denied`（非公開の思い出として保存のみ）
 - 許可待ち・blockers がある投稿は approve しない。最後に必ず `UD save`。
+- 投稿に失敗した（`status` に failed / Issue「自動投稿でエラー」）→ `UD show <POST>` の `last_error` を本人に伝え、原因を直してから `UD approve <POST>` で再予約。
 
 ### 提案の形式
 ```
