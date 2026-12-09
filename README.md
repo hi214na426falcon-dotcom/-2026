@@ -34,7 +34,9 @@ GitHub → Settings → General → 一番下の Danger Zone → **Change reposi
    - Facebook ページ経由（`graph.facebook.com`）を使う場合は `library/config.json` の `ig_graph_host` を `graph.facebook.com` にして、Variables に `IG_USER_ID` を登録します。
 
 ### 3. 画像の一時置き場（設定不要）
-Instagram API は公開URLの画像しか受け取れないため、投稿の瞬間だけ画像を一時置き場に上げます。既定はキー不要のサービス（tmpfiles.org → uguu.se → 0x0.st の順に試し、1〜3時間で自動削除）です。安定性を上げたい場合は、[imgbb](https://api.imgbb.com/) の API キーを Secrets の `IMGBB_API_KEY` に登録すると、imgbb が優先されます（1時間で自動削除）。自分のストレージを使う場合は `config.json` の `upload_command` に、`{file}` を受け取って最終行に `https://` のURLを出すコマンドを書きます。Actions → Run workflow → `selftest` で、どの置き場が使えるか確認できます。
+Instagram API は公開URLの画像しか受け取れません。投稿の数十秒だけ、Actions のマシンから Cloudflare の一時トンネル（アカウント不要）で、推測できないURLに画像を出します。Instagram が取得したら閉じます（Actions → Run workflow → `selftest` で確認済み）。
+- imgbb の API キーを Secrets の `IMGBB_API_KEY` に登録すると、そちらを優先します（任意。1時間で自動削除）。
+- 自分のストレージを使う場合は、`config.json` の `upload_command` にコマンドを書きます。`{file}` を受け取り、最終行に `https://` のURLを出すものです。
 
 ### 4. GitHub に Secrets を登録
 Settings → Secrets and variables → Actions → New repository secret
